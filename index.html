@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>CruiseMap Order Render Test</title>
+  <style>
+    :root { color-scheme: light; font: 100%/1.5 system-ui, sans-serif; color: #14263b; background: #f2f6f9; }
+    body { max-width: 64rem; margin: 3rem auto; padding: 0 1.25rem; }
+    h1 { line-height: 1.15; }
+    form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+    label { display: grid; gap: .25rem; font-weight: 600; }
+    input, button { padding: .55rem .75rem; font: inherit; border: 1px solid #576c81; border-radius: .25rem; }
+    button { background: #174569; color: white; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: wait; }
+    img { display: block; max-width: 100%; height: auto; }
+    #result[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>CruiseMap Order Render Test</h1>
+    <p>Enter an order ID to preview the renderer’s map. This does not generate the finished PDF.</p>
+    <form id="render-form">
+      <label for="order-id">Order ID
+        <input id="order-id" name="orderId" required inputmode="numeric" pattern="[1-9][0-9]*" maxlength="15" autocomplete="off">
+      </label>
+      <button type="submit">Render map</button>
+    </form>
+    <p id="status" role="status" aria-live="polite"></p>
+    <section id="result" aria-label="Render result" hidden>
+      <p><a id="download">Download map PNG</a></p>
+      <img id="map" alt="Rendered cruise route map">
+    </section>
+  </main>
+  <script>
+    // The relay accepts only approved test order IDs. No export credentials live in this page.
+    const relayEndpoint = "https://rskreraaipzguhjphoxy.supabase.co/functions/v1/order-render";
+    const form = document.querySelector("#render-form");
+    const orderInput = document.querySelector("#order-id");
+    const button = form.querySelector("button");
+    const status = document.querySelector("#status");
+    const result = document.querySelector("#result");
+    const image = document.querySelector("#map");
+    const download = document.querySelector("#download");
+    let objectUrl;
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const orderId = orderInput.value;
+      if (!/^[1-9][0-9]{0,14}$/.test(orderId)) return;
+      result.hidden = true;
+      if (objectUrl) {
+        image.removeAttribute("src");
+        download.removeAttribute("href");
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = undefined;
+      }
+      if (!relayEndpoint.startsWith("https://")) {
+        status.textContent = "The authenticated HTTPS render relay is not configured.";
+        return;
+      }
+      button.disabled = true;
+      status.textContent = "Rendering order " + orderId + "…";
+      try {
+        const response = await fetch(relayEndpoint, {
+          method: "POST",
+          credentials: "omit",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ orderId }),
+          cache: "no-store",
+          redirect: "error",
+          signal: AbortSignal.timeout(180000),
+        });
+        const contentType = response.headers.get("content-type")?.split(";")[0].trim();
+        if (!response.ok || contentType !== "image/png") {
+          const body = contentType === "application/json" ? await response.json().catch(() => null) : null;
+          const detail = body?.error?.message ?? body?.error;
+          const message = typeof detail === "string" ? " " + detail : "";
+          const requestId = response.headers.get("x-request-id") ?? body?.requestId;
+          const reference = typeof requestId === "string" ? " Request ID: " + requestId + "." : "";
+          status.textContent = "No PNG returned (HTTP " + response.status + ")." + message + reference;
+          return;
+        }
+        objectUrl = URL.createObjectURL(await response.blob());
+        image.src = objectUrl;
+        await image.decode();
+        download.href = objectUrl;
+        download.download = "order-" + orderId + "-map.png";
+        const qa = response.headers.get("x-print-qa-status");
+        const font = response.headers.get("x-print-label-size-px");
+        status.textContent = "Rendered " + image.naturalWidth + " × " + image.naturalHeight + " px."
+          + (qa ? " Print QA: " + qa + "." : "")
+          + (font ? " Port labels: " + font + " px." : "");
+        result.hidden = false;
+      } catch (error) {
+        status.textContent = error.name === "TimeoutError"
+          ? "The render request timed out."
+          : "Could not load the map. Check the test relay and try again.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
